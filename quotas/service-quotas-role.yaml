@@ -1,0 +1,66 @@
+# StackSet service-quotas-role：部署到整个组织并自动部署，每个账号只部署到一个 region（IAM 是全局的）
+# 在每个成员账号里建 ServiceQuotasOperatorRole，让 Payer 里的 IAM 用户切换进来查看和申请配额，
+# 不用再借助权限很大的 OrganizationAccountAccessRole。部署步骤见 DEPLOY.md 第 7 节。
+AWSTemplateFormatVersion: "2010-09-09"
+Description: "成员账号的配额管理角色 ServiceQuotasOperatorRole：查看和申请 Service Quotas 配额，查看和回复配额相关的 Support 工单。每个账号只部署到一个 region。"
+Parameters:
+  PayerAccountId:
+    Type: String
+    AllowedPattern: "^[0-9]{12}$"
+    Description: "Payer（管理账号）的账号 ID。Payer 里有 sts:AssumeRole 权限的 IAM 用户才能切换进来"
+Resources:
+  ServiceQuotasOperatorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: ServiceQuotasOperatorRole
+      Description: "View and request Service Quotas increases; view and reply to related AWS Support cases. Assumed from the payer account."
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${PayerAccountId}:root"
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        # 查看配额、用量图（CloudWatch 指标）和告警，由 AWS 维护，控制台新增功能时会跟着更新
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/ServiceQuotasReadOnlyAccess"
+      Policies:
+        - PolicyName: ServiceQuotasOperator
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # 列出这个账号启用了哪些 region，切换 region 时用。上面的托管策略里没有这一项
+              - Sid: ListAccountRegions
+                Effect: Allow
+                Action: account:ListRegions
+                Resource: "*"
+              - Sid: RequestQuotaIncrease
+                Effect: Allow
+                Action:
+                  - servicequotas:RequestServiceQuotaIncrease
+                  - servicequotas:CreateSupportCase
+                  - servicequotas:StartQuotaUtilizationReport
+                  - servicequotas:GetQuotaUtilizationReport
+                Resource: "*"
+              # 账号第一次申请配额时，Service Quotas 要建自己的服务关联角色
+              - Sid: ServiceQuotasLinkedRole
+                Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    iam:AWSServiceName: servicequotas.amazonaws.com
+              # 配额申请被转成工单时用：能查看和回复、上传附件，不能新开或关闭工单
+              - Sid: SupportCasesReadAndReply
+                Effect: Allow
+                Action:
+                  - support:Describe*
+                  - support:SearchForCases
+                  - support:DownloadAttachment
+                  - support:AddCommunicationToCase
+                  - support:AddAttachmentsToSet
+                  - support:UploadAttachment
+                Resource: "*"
+Outputs:
+  RoleArn:
+    Value: !GetAtt ServiceQuotasOperatorRole.Arn

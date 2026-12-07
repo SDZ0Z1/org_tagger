@@ -69,6 +69,7 @@ flowchart TB
 4. [首次上线](#4-首次上线)：试跑、把映射表改成 `"*"` 默认值、全量 dry-run、审日志、两层一起切到 apply、设置每天定时
 5. 进入[日常运维](#5-日常运维与常见问题)
 6. 可选：[用 SCP 加护栏](#6-用-scp-加护栏)：保护 org-tagger、隐藏账单、禁止购买预留，以及暂停账号
+7. 可选：[成员账号的配额管理角色](#7-成员账号的配额管理角色)：从 Payer 切换进成员账号查看和申请配额，不用 `OrganizationAccountAccessRole`
 
 第 3 步依赖第 2 步：`MapTaggerRole` 的信任策略要引用扫描 Lambda 的执行角色，实时层要用共享映射表的 ARN。
 
@@ -248,8 +249,8 @@ aws ram get-resource-share-associations --association-type PRINCIPAL --region ap
 如果没有，建一条，一次覆盖所有账号和 region：
 
 1. 在 Payer 进入 CloudTrail → Trails → Create trail。
-2. 填一个 Trail name，勾选 Enable for all accounts in my organization。
-3. Storage location 选 Create new S3 bucket。Log file SSE-KMS encryption 默认勾选，要么填一个新的 KMS 别名，要么取消勾选。点 Next。
+2. Trail name 填 map-management-events，勾选 Enable for all accounts in my organization。
+3. Storage location 选 Create new S3 bucket。Log file SSE-KMS encryption 默认勾选，建议取消勾选。点 Next。
 4. Event type 勾选 Management events，API activity 保持 Read 和 Write 都勾选。点 Next，再点 Create trail。
 
 每个账号第一份管理事件的记录不收费，只付 S3 存储费。
@@ -549,7 +550,7 @@ fields account_id, region, type, resource, current_value, action, detail
 
 | SCP | 挂在哪里 | 作用 |
 | --- | --- | --- |
-| [protect-admin-and-org-tagger.json](scp/protect-admin-and-org-tagger.json) | Root | 成员账号不能删改 org-tagger 的角色、实时层 Lambda、EventBridge 规则和 StackSet 建的栈；也不能新建、修改或删除 `OrganizationAccountAccessRole` |
+| [protect-admin-and-org-tagger.json](scp/protect-admin-and-org-tagger.json) | Root | 成员账号不能删改 org-tagger 的角色、实时层 Lambda、EventBridge 规则和 StackSet 建的栈；也不能新建、修改或删除 `OrganizationAccountAccessRole` 和第 7 节的 `ServiceQuotasOperatorRole` |
 | [deny-billing-console.json](scp/deny-billing-console.json) | Root | 打不开账单与成本管理控制台，包括 Cost Explorer、预算、发票、MAP 积分等 |
 | [deny-savings-plans.json](scp/deny-savings-plans.json) | Root | 不能买 Savings Plans，也看不到已有的 |
 | [deny-reservations.json](scp/deny-reservations.json) | Root | 不能购买、修改、交换或转售各类预留：EC2 RI、专用主机、Capacity Blocks、RDS（含 Aurora、DocumentDB、Neptune）、ElastiCache、MemoryDB、OpenSearch、Redshift、DynamoDB、SageMaker 训练计划等 |
@@ -658,3 +659,64 @@ NAT 网关、负载均衡器、ElastiCache、OpenSearch、MSK、EMR、SageMaker 
 - 暂停期间客户还能登录控制台，因为登录本身不受 SCP 限制，但每个页面都会报没有权限。CLI 和 SDK 的调用全部被拒绝，连 `aws sts get-caller-identity` 也不行；也开不了 Support 工单、改不了自己的密码。
 - 停不了的实例会显示 `FAILED`：Spot 实例、以实例存储为根卷的实例。只读副本和带只读副本的 RDS 实例显示 `CANNOT_PAUSE`。
 - Payer 里运行脚本的身份要有 `sts:AssumeRole` 权限。
+
+## 7. 成员账号的配额管理角色
+
+Service Quotas 的查看和申请只能在账号自己里面做：它和 Organizations 的集成只有“配额申请模板”，作用是给以后新建的账号自动申请配额，没法从 Payer 直接查看或申请现有成员账号的配额。所以在每个成员账号里部署一个只管配额的角色 `ServiceQuotasOperatorRole`，Payer 里的 IAM 用户切换进去使用，不用再借助权限很大的 `OrganizationAccountAccessRole`。
+
+这个角色能做的：
+
+- 查看各服务的配额、默认值、用量图和告警（AWS 托管策略 `ServiceQuotasReadOnlyAccess`，控制台新增功能时 AWS 会跟着更新）。
+- 申请提高配额，查看申请记录，生成配额用量报告。
+- 配额申请被转成 Support 工单时，查看和回复工单、上传附件。
+
+不能改任何资源，不能新开或关闭其它工单，也看不到账单。
+
+### 7.1 部署到所有成员账号
+
+和 3.3 一样用服务托管的 StackSet，在创建其它 StackSet 的那个 region 操作：
+
+1. 在 CloudFormation → StackSets 点 Create StackSet。Permissions 选 Service-managed permissions，上传 `quotas/service-quotas-role.yaml`，点 Next。
+2. StackSet name 填 `service-quotas-role`，参数 `PayerAccountId` 填 Payer 的账号 ID，点 Next。
+3. Execution configuration 选 Active，勾选 Capabilities 里的 IAM 确认，点 Next。
+4. Set deployment options 页和 3.3 相同：Deploy to organization，Automatic deployment 选 Activated，Account removal behavior 选 Delete stacks，region 只选一个（和 `map-tagger-roles` 选同一个），并发和失败容忍度都填 Percentage 100，Region concurrency 选 Parallel，Concurrency mode 选 Soft failure tolerance。不需要设 StackSet 依赖。
+5. 点 Create StackSet，等 Stack instances 都变成 CURRENT。报 already exists 说明那个账号里已经有同名角色，删掉后按 3.9 重试。
+
+以后新加入组织的账号会自动部署这个角色。Payer 自己的配额直接在 Payer 里看，不需要这个角色。
+
+### 7.2 Payer 里谁能切换
+
+Payer 里所有 IAM 用户都能用，不做限制：成员账号里的角色信任整个 Payer 账号。跨账号切换角色时，AWS 还要求切换的人在 Payer 里有 `sts:AssumeRole` 权限；Payer 的 IAM 用户现在都有（已用策略模拟器确认），所以不用另外授权。根用户不能切换角色，要用 IAM 用户。
+
+以后新建的 IAM 用户如果只给了有限的权限，可能切换不进去。在 Payer 的 CloudShell 里用策略模拟器检查（只是模拟，不改动任何东西；把 `<成员账号ID>` 换成任一成员账号）：
+
+```bash
+for a in $(aws iam list-users --query "Users[].Arn" --output text); do echo "$a: $(aws iam simulate-principal-policy --policy-source-arn "$a" --action-names sts:AssumeRole --resource-arns arn:aws:iam::<成员账号ID>:role/ServiceQuotasOperatorRole --query 'EvaluationResults[0].EvalDecision' --output text)"; done
+```
+
+`allowed` 是能切换；`implicitDeny` 是这个用户缺少 `sts:AssumeRole` 权限，给他加上允许 `sts:AssumeRole`、资源为 `arn:aws:iam::*:role/ServiceQuotasOperatorRole` 的策略即可；`explicitDeny` 是他身上有别的策略明确禁止，要先查是哪条。
+
+### 7.3 使用
+
+在 Payer 用 IAM 用户登录后：
+
+1. 点右上角账号名 → Switch role。Account 填成员账号 ID，IAM role name 填 `ServiceQuotasOperatorRole`，Display name 填一个好认的名字（例如“客户A-配额”），点 Switch role。
+2. 打开 Service Quotas 控制台，**先确认右上角的 region**：配额是按 region 分开的。在 AWS services 里选服务、选配额，点 Request increase at account level。
+3. 申请记录在 Quota request history 里。被转成工单的，在 Support Center → Your support cases 里查看和回复。
+4. 用完点右上角 → Switch back 回到 Payer。
+
+账号多的话，可以在 Payer 的 CloudShell 里一次生成所有账号的切换链接，存成书签，点一下就能切进对应账号：
+
+```bash
+aws organizations list-accounts --query "Accounts[].[Id,Name]" --output text | while IFS=$'\t' read -r id name; do echo "$name  https://signin.aws.amazon.com/switchrole?roleName=ServiceQuotasOperatorRole&account=$id&displayName=$(printf '%s' "$name" | tr -c 'A-Za-z0-9' '-')-quotas"; done
+```
+
+链接里的显示名只保留字母和数字，其它字符换成 `-`。带空格或中文的显示名放进链接后，控制台右上角会显示成 `Tech%20Drive%203` 这样的编码。列表里也会有 Payer 自己，那一条用不了，属正常。
+
+### 7.4 注意事项
+
+- 成员账号的 CloudTrail 里，这个角色的操作记为 `assumed-role/ServiceQuotasOperatorRole/<IAM 用户名>`，能分清是谁申请的配额。
+- Support 工单的权限是账号级的：这个角色能看到并回复该账号里所有的 Support 工单，包括客户自己开的。AWS 不支持只限定配额相关的工单。
+- [6](#6-用-scp-加护栏) 的保护 SCP 已经把 `ServiceQuotasOperatorRole` 列入保护名单，客户不能删除、修改它，也不能改它的信任策略；只有 StackSets 和 `OrganizationAccountAccessRole` 能改。如果之前已经在 Organizations 里建过这条 SCP，要用 Edit policy 换成新内容。
+- 挂了 `suspend-account` 的账号里，这个角色也会被拒绝，申请不了配额。需要时先按 6.5 恢复，或者用 `OrganizationAccountAccessRole` 切进去。
+- 切换角色时不要求 MFA。以后要加，在模板的信任策略里加上 `"Condition": {"Bool": {"aws:MultiFactorAuthPresent": "true"}}`，按 3.9 更新 StackSet。

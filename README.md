@@ -35,7 +35,7 @@
 | [scp/deny-reservations.json](scp/deny-reservations.json) | SCP：成员账号不能购买、修改、交换或转售各类预留 |
 | [scp/suspend-account.json](scp/suspend-account.json) | SCP：暂停一个账号时挂上，客户的所有操作都被拒绝，连查看也不行 |
 | [scp/suspend_account.py](scp/suspend_account.py) | 暂停或恢复一个账号里的资源（停止，不删除），在 Payer 的 CloudShell 里运行 |
-| [DEPLOY.md](DEPLOY.md) | 部署与运维：Payer 配置、StackSets 下发、首次上线、常见问题、SCP 护栏 |
+| [quotas/service-quotas-role.yaml](quotas/service-quotas-role.yaml) | StackSet 模板：成员账号里的 `ServiceQuotasOperatorRole`，从 Payer 切换进来查看和申请配额 || [DEPLOY.md](DEPLOY.md) | 部署与运维：Payer 配置、StackSets 下发、首次上线、常见问题、SCP 护栏 |
 
 两个函数都是单文件，只用 Lambda 运行时自带的 boto3。扫描函数在 Payer 的控制台里粘贴代码；实时层的代码由 `make_templates.py` 内联进模板，随 StackSet 下发。
 

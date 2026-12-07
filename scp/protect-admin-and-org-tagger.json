@@ -2,7 +2,7 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "ProtectExemptRoles",
+      "Sid": "ProtectManagedRoles",
       "Effect": "Deny",
       "Action": [
         "iam:CreateRole", "iam:DeleteRole", "iam:UpdateRole", "iam:UpdateRoleDescription",
@@ -12,7 +12,8 @@
       ],
       "Resource": [
         "arn:aws:iam::*:role/OrganizationAccountAccessRole", "arn:aws:iam::*:role/MapTaggerRole",
-        "arn:aws:iam::*:role/MapRealtimeTaggerRole", "arn:aws:iam::*:role/stacksets-exec-*"
+        "arn:aws:iam::*:role/MapRealtimeTaggerRole", "arn:aws:iam::*:role/stacksets-exec-*",
+        "arn:aws:iam::*:role/ServiceQuotasOperatorRole"
       ],
       "Condition": {"ArnNotLike": {"aws:PrincipalArn": ["arn:aws:iam::*:role/OrganizationAccountAccessRole", "arn:aws:iam::*:role/stacksets-exec-*"]}}
     },
